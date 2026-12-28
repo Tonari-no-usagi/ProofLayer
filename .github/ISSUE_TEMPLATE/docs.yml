@@ -1,0 +1,23 @@
+name: Documentation correction
+description: Report unclear or inaccurate documentation.
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include credentials, private inputs, local paths or vulnerability details.
+        For security reports, follow the private reporting guidance in CONTRIBUTING.md.
+  - type: textarea
+    id: location
+    attributes:
+      label: Location
+      description: Link to the page and section.
+    validations:
+      required: true
+  - type: textarea
+    id: suggested-correction
+    attributes:
+      label: Suggested correction
+      description: What is unclear or inaccurate?
+    validations:
+      required: true

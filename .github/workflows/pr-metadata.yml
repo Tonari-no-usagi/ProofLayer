@@ -1,0 +1,61 @@
+name: Pull request metadata
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+# No source checkout. Only the label step receives the token.
+# ソースは取得せず、ラベル付与のステップだけにトークンを渡す。
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  metadata:
+    name: PR title and labels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      # Read the title as data and emit only predefined labels.
+      # タイトルはデータとして読み込み、定義済みのラベルだけを出力する。
+      - name: Validate Conventional Commit title
+        shell: python
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          import json
+          import os
+          import re
+
+          types = {
+              "feat": "enhancement", "fix": "bug", "docs": "documentation",
+              "refactor": "refactoring", "test": "testing", "perf": "performance",
+              "ci": "ci", "build": "build", "chore": "maintenance", "revert": "revert",
+          }
+          areas = {"cli", "sdk", "runtime", "verifier", "prover", "engine", "guest"}
+          title = os.environ["TITLE"]
+          match = re.fullmatch(r"([a-z]+)(?:\(([a-z0-9][a-z0-9-]*)\))?!?: (\S.*)", title)
+          if not match or match[1] not in types or not re.search("[A-Za-z]", match[3]):
+              raise SystemExit("Use type(scope): English summary, e.g. fix(cli): validate input. See CONTRIBUTING.md.")
+          labels = [types[match[1]]]
+          if match[2] in areas:
+              labels.append("area: " + match[2])
+          elif match[2] == "deps":
+              labels.append("dependencies")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("labels=" + json.dumps({"labels": labels}), file=output)
+        id: title
+
+      # Preserve labels added by the maintainer. Never write from forks.
+      # 管理者が追加したラベルは維持し、フォークからは書き込まない。
+      - name: Add type and scope labels
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          PAYLOAD: ${{ steps.title.outputs.labels }}
+        run: |
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --input - <<< "$PAYLOAD"
