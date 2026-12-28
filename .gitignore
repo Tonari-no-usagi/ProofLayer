@@ -1,2 +1,12 @@
 /target/
 /ProofLayer_spec.md
+/guest/target/
+/output/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+proof.bin
+result.json
+manifest.json

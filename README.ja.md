@@ -2,35 +2,41 @@
 
 [English](README.md) | 日本語
 
-ProofLayer は、開発者がさまざまなゼロ知識仮想マシン（zkVM）で計算の正しさを証明・検証できるように、共通のインターフェースを提供することを目指しています。
+ProofLayer は Rust の計算をローカルで証明する Linux 向け CLI の試作版です。現在は RISC Zero zkVM を使い、CPU でフィボナッチ数の計算を証明します。入力と結果はどちらも公開されます。API キーは不要です。
 
-## 開発状況
+## ビルドと実行
 
-現在の CLI `proof` は試作版のバージョンを表示します。ゲストプログラムのビルドと実行、証明の生成、結果の検証は未実装です。
-
-最初の目標は、Linux 上で単一の zkVM を使って小さな Rust プログラムを実行し、証明を生成して結果を検証することです。検証時には、証明や結果の改変、プログラム識別子の不一致を検出して拒否できるようにします。
-
-## はじめに
-
-Rust 2024 エディションに対応する [Rust と Cargo](https://rustup.rs/)（Rust 1.85 以降）をインストールし、リポジトリのルートで次のコマンドを実行します。
+x86-64 Linux に Rust 1.100.1、Cargo、C++ コンパイラ、[rzup](https://dev.risczero.com/api/zkvm/install) を用意し、`rzup install rust 1.97.0` でゲスト用コンパイラを導入します。初回ビルドで依存関係をダウンロードします。リポジトリのルートで実行してください。
 
 ```sh
+export RISC0_BUILD_LOCKED=1
 cargo build --locked
-cargo run --locked --quiet
+target/debug/proof build
+target/debug/proof run 10 output
+target/debug/proof verify 10 output
 ```
 
-次のように表示されます。
+Cargo が `guest/src/main.rs` をコンパイルして CLI に組み込みます。`build` サブコマンドは組み込んだプログラムを確認し、識別子を表示します。ゲストを変更したら Cargo で再ビルドしてください。
 
-```text
-ProofLayer 0.1.0 (prototype)
-```
+入力は 0〜46 の整数で、実行ごとに新しい出力先を指定します。この例では `run` と `verify` がともに `{"n":10,"fibonacci":55}` を表示します。エラー時の終了コードは 0 以外です。証明生成時間（ミリ秒）とプロセスの最大常駐メモリ（Linux の VmHWM）は標準エラーに出力します。
 
-## 開発時のチェック
+## 検証
 
-`rustfmt` と `clippy` コンポーネントをインストールした状態で、次のコマンドを実行します。
+`proof.bin`、`manifest.json`、`result.json` は内容を一切変更せず、同じディレクトリに保存してください。信頼できる環境でビルドした CLI に、想定する入力を指定して検証します。検証には組み込みのプログラム識別子を使い、両 JSON ファイルを想定したメタデータと証明済みの公開データに照らして確認します。
+
+秘密情報を入力しないでください。外部から受け取ったファイルは、リソース制限を設けた隔離環境で検証してください。この試作版は第三者によるセキュリティ監査を受けていません。
+
+## チェック
+
+結合テストでは実際に証明を生成し、改ざんを検出できるか確認します。
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo fmt --manifest-path guest/Cargo.toml --check
+RISC0_SKIP_BUILD=1 cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked -- --include-ignored
 ```
+
+## 依存関係の既知のリスク
+
+ホスト側の Cargo Audit で RISC Zero の間接依存に3件の指摘があります。[RSA のタイミングによる情報漏えい](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)、[ruzstd のメモリ枯渇](https://rustsec.org/advisories/RUSTSEC-2026-0344.html)、[tracing-subscriber のログ改ざん](https://rustsec.org/advisories/RUSTSEC-2025-0055.html) です。修正版は現在の依存関係の指定範囲外です。このデモは組み込みゲストを使い、RSA 秘密鍵や外部実行ファイルは受け付けません。ローカルでの試用に限定し、本番利用は避けてください。`cargo audit` と `cargo audit -f guest/Cargo.lock` で再確認できます。
