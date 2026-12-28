@@ -1,0 +1,135 @@
+name: Pull request checks
+on:
+  pull_request:
+    branches: [main]
+
+# Read repository contents without granting write access.
+# リポジトリの読み取りだけを許可する。
+permissions:
+  contents: read
+
+# Cancel an older run when the same PR changes.
+# 同じ PR が更新されたら古い実行を中止する。
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Formatting and repository rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Check both Cargo packages without building them.
+      # ビルドせずにホストとゲストの書式を確認する。
+      - name: Check Rust formatting
+        run: |
+          cargo fmt --check
+          cargo fmt --manifest-path guest/Cargo.toml --check
+      # Check file names without printing sensitive paths.
+      # 機密情報を含む可能性のあるパスを表示せず、ファイル名を検査する。
+      - name: Reject tracked local files
+        run: |
+          if git ls-files | grep -Eiq '(^|/)(ProofLayer_spec\.md|\.env(\..*)?|.*\.(key|pem|p12)|proof\.bin|result\.json|manifest\.json)$'; then
+            echo 'Remove local files from the commit.'
+            exit 1
+          fi
+      # Simulate pushes to a topic branch and to main.
+      # 作業ブランチと main への Push を模擬する。
+      - name: Test the push guard
+        run: |
+          sh -n hooks/pre-push
+          echo 'HEAD a refs/heads/topic b' | sh hooks/pre-push
+          if printf 'HEAD a refs/heads/topic b\nHEAD a refs/heads/main b\n' | sh hooks/pre-push; then
+            exit 1
+          fi
+
+  rust:
+    name: Rust build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RISC0_BUILD_LOCKED: '1'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Match the Rust version used for local development.
+      # ローカル開発と同じ Rust を使用する。
+      - name: Install host Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      # Cache downloaded crates and build outputs, never credentials.
+      # 依存パッケージとビルド成果物だけを保存し、認証情報は含めない。
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: linux-rust-1.100.1-risc0-1.97.0-${{ hashFiles('Cargo.lock', 'guest/Cargo.lock', '**/Cargo.toml', '.github/workflows/checks.yml') }}
+
+      # Verify the installer before running it. Fail on unexpected updates.
+      # インストーラーのハッシュを確認し、想定外の更新があれば停止する。
+      - name: Install RISC Zero guest Rust
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --retry 3 -fsSL https://artifacts.risczero.net/rzup/prod/Linux-X64/rzup -o rzup
+          echo '2cbb8081730ca42acac6818a279c7f218878b571a7f9ff76970f60688f54ddf5  rzup' | sha256sum -c -
+          chmod +x rzup
+          ./rzup install rust 1.97.0
+
+      # Skip the guest only for host Clippy to avoid mixing compilers.
+      # コンパイラの競合を避けるため、ホストの静的解析時だけゲストを省く。
+      - name: Run Clippy
+        run: RISC0_SKIP_BUILD=1 cargo clippy --locked --all-targets -- -D warnings
+
+      # Build both packages and check the embedded guest ID.
+      # 両パッケージをビルドし、組み込まれたゲストの識別子を確認する。
+      - name: Build host and guest
+        run: |
+          cargo build --locked
+          target/debug/proof build
+
+      # Leave the real proof test marked #[ignore] out of CI.
+      # #[ignore] 付きの実証明テストを除いて通常テストを実行する。
+      - name: Run regular tests
+        run: cargo test --locked
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Check the official release archive before extracting the binary.
+      # 公式配布物のハッシュを確認してから実行ファイルを展開する。
+      - name: Install cargo-audit
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl --retry 3 -fsSL "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$archive.tgz" -o audit.tgz
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz' | sha256sum -c -
+          tar -xzf audit.tgz "$archive/cargo-audit"
+          echo "$PWD/$archive" >> "$GITHUB_PATH"
+
+      # Only the host has temporary exceptions. Review them on RISC Zero updates.
+      # ホストのみ既知の3件を一時除外し、RISC Zero 更新時に再確認する。
+      - name: Audit host dependencies
+        run: |
+          echo "::warning::Known host advisories (see README): RUSTSEC-2023-0071, RUSTSEC-2026-0344, RUSTSEC-2025-0055"
+          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0344 --ignore RUSTSEC-2025-0055
+
+      # Check the guest even if the host audit finds a vulnerability.
+      # ホスト側で脆弱性が見つかってもゲストは例外なしで検査する。
+      - name: Audit guest dependencies
+        if: ${{ !cancelled() }}
+        run: cargo audit -f guest/Cargo.lock
