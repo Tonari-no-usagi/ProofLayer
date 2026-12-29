@@ -1,41 +1,85 @@
 # ProofLayer
 
-English | [日本語](README.ja.md)
+English · [日本語](README.ja.md)
 
-ProofLayer is a Linux CLI prototype for proving Rust computations locally. It uses the RISC Zero zkVM to prove a single Fibonacci program on the CPU. Both the input and result are public. No API key is required.
+**Generate a proof of a Rust computation on your CPU and verify it in a separate process.** ProofLayer is a Linux CLI prototype built on the [RISC Zero zkVM](https://github.com/risc0/risc0). It runs locally without an API key or a remote prover.
 
-## Build and run
+The current demo proves one claim: the [embedded Rust program](guest/src/main.rs) computed the Fibonacci number for a given input. Try it with `10` to verify the result `55`, then see why the same proof fails for `11`.
 
-Use x86-64 Linux with Rust 1.100.1, Cargo, a C++ compiler, and [rzup](https://dev.risczero.com/api/zkvm/install). Install the guest compiler with `rzup install rust 1.97.0`. The first build downloads dependencies. From the repository root:
+[Quickstart](#quickstart) · [Verification](#verification) · [Development](#development) · [Security](#known-dependency-risks)
+
+> [!WARNING]
+> For local experiments only. **Both the input and result are public.** Never supply secrets. The prototype has not had an independent security review and has [three known dependency risks](#known-dependency-risks).
+
+## Quickstart
+
+### 1. Build the CLI
+
+Use x86-64 Linux with Git, [Rust and Cargo](https://rustup.rs/) (tested with Rust 1.100.1), a C++ compiler and [rzup](https://dev.risczero.com/api/zkvm/install). If you already cloned the repository, start at `rzup install` in the repository root. The first build downloads dependencies.
 
 ```sh
+git clone https://github.com/Tonari-no-usagi/ProofLayer.git
+cd ProofLayer
+rzup install rust 1.97.0
 export RISC0_BUILD_LOCKED=1
 cargo build --locked
 target/debug/proof build
-target/debug/proof run 10 output
-target/debug/proof verify 10 output
 ```
 
-Cargo compiles and embeds `guest/src/main.rs`. The `build` subcommand checks the embedded image and prints its ID. Rebuild with Cargo after changing the guest.
+Cargo compiles the guest program and embeds it in the CLI. The `proof build` command checks the embedded image and prints its ID. Run `cargo build --locked` again after changing the guest.
 
-Use an integer from 0 to 46 and a new directory for each run. Both `run` and `verify` print `{"n":10,"fibonacci":55}` for this example. Errors return a nonzero exit code. The prover reports elapsed milliseconds and process peak resident memory (Linux VmHWM) on stderr.
+### 2. Generate and verify a proof
+
+Choose an integer from **0 to 46** and a directory that does not yet exist. Proving can take several minutes in a debug build.
+
+```sh
+target/debug/proof run 10 fib-10
+target/debug/proof verify 10 fib-10
+```
+
+Each command prints the same JSON on success:
+
+```json
+{"n":10,"fibonacci":55}
+```
+
+`run` also reports proving time in milliseconds and peak process memory (Linux `VmHWM`) on stderr. Use a fresh directory for each new run. You can repeat `verify` on the same files.
+
+### 3. Try a different input
+
+```sh
+target/debug/proof verify 11 fib-10
+```
+
+This command **should fail** with `manifest mismatch` and a nonzero exit code. The bundle was created for `10`. Verification checks the input you expect independently of the files.
 
 ## Verification
 
-Keep `proof.bin`, `manifest.json`, and `result.json` together and byte-for-byte unchanged. Verify with a trusted build of the CLI and the input you expect. The verifier uses the embedded program ID and checks both JSON files against the expected metadata and authenticated public data.
+To verify on another machine, copy all three files together and use a trusted build of the CLI with the same embedded program. Supply the expected input yourself. The [verifier](src/main.rs) checks the receipt against its own program ID and reads the authenticated input and result from the receipt.
 
-Do not use secret inputs. Run this prototype in an isolated environment with resource limits when inspecting untrusted files. It has not undergone an independent security review.
+| File | What the verifier checks |
+| --- | --- |
+| `manifest.json` | Engine, version, program ID and expected input |
+| `proof.bin` | RISC Zero receipt for the trusted program and its public output |
+| `result.json` | Exact JSON bytes reconstructed from the authenticated output |
 
-## Checks
+Keep both JSON files byte-for-byte unchanged. Even reformatting them causes verification to fail. The proof does not establish where the input came from. This version cannot run arbitrary Rust projects or external binaries. Inspect untrusted files only in an isolated environment with resource limits.
 
-The integration test generates a real proof and checks tampering.
+## Development
+
+With rustfmt and Clippy installed, run the regular checks:
 
 ```sh
+export RISC0_BUILD_LOCKED=1
 cargo fmt --check
 cargo fmt --manifest-path guest/Cargo.toml --check
 RISC0_SKIP_BUILD=1 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked -- --include-ignored
+cargo test --locked
 ```
+
+For a real CPU proof and tamper checks, run `cargo test --locked -- --include-ignored` on Linux. This slower test is excluded from routine CI.
+
+[Report an issue](https://github.com/Tonari-no-usagi/ProofLayer/issues/new/choose) · [Feedback and security reporting](CONTRIBUTING.md) · [MVP roadmap](https://github.com/Tonari-no-usagi/ProofLayer/milestone/1)
 
 ## Known dependency risks
 

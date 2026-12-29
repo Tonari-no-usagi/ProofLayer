@@ -1,41 +1,85 @@
 # ProofLayer
 
-[English](README.md) | 日本語
+[English](README.md) · 日本語
 
-ProofLayer は Rust の計算をローカルで証明する Linux 向け CLI の試作版です。現在は RISC Zero zkVM を使い、CPU でフィボナッチ数の計算を証明します。入力と結果はどちらも公開されます。API キーは不要です。
+**Rust で計算した結果の証明を手元の CPU で生成し、別のプロセスで検証できます。** ProofLayer は [RISC Zero zkVM](https://github.com/risc0/risc0) を使った Linux 向け CLI の試作版です。API キーや外部の証明サービスは不要です。
 
-## ビルドと実行
+現在のデモでは、[組み込みの Rust プログラム](guest/src/main.rs) が指定した入力に対してフィボナッチ数を計算したことを証明します。入力 `10` に対する結果 `55` を検証し、同じ証明を入力 `11` に使うと失敗することを試せます。
 
-x86-64 Linux に Rust 1.100.1、Cargo、C++ コンパイラ、[rzup](https://dev.risczero.com/api/zkvm/install) を用意し、`rzup install rust 1.97.0` でゲスト用コンパイラを導入します。初回ビルドで依存関係をダウンロードします。リポジトリのルートで実行してください。
+[クイックスタート](#クイックスタート) · [検証の仕組み](#検証の仕組み) · [開発](#開発) · [セキュリティ](#依存関係の既知のリスク)
+
+> [!WARNING]
+> ローカルでの実験用です。**入力と結果はどちらも公開されます。** 秘密情報を入力しないでください。第三者によるセキュリティ監査は未実施で、[依存関係に既知のリスクが3件](#依存関係の既知のリスク)あります。
+
+## クイックスタート
+
+### 1. CLI をビルドする
+
+x86-64 Linux に Git、[Rust と Cargo](https://rustup.rs/)（Rust 1.100.1 で動作確認）、C++ コンパイラ、[rzup](https://dev.risczero.com/api/zkvm/install) を用意します。クローン済みの場合はリポジトリのルートで `rzup install` から実行してください。初回ビルドでは依存関係をダウンロードします。
 
 ```sh
+git clone https://github.com/Tonari-no-usagi/ProofLayer.git
+cd ProofLayer
+rzup install rust 1.97.0
 export RISC0_BUILD_LOCKED=1
 cargo build --locked
 target/debug/proof build
-target/debug/proof run 10 output
-target/debug/proof verify 10 output
 ```
 
-Cargo が `guest/src/main.rs` をコンパイルして CLI に組み込みます。`build` サブコマンドは組み込んだプログラムを確認し、識別子を表示します。ゲストを変更したら Cargo で再ビルドしてください。
+Cargo が証明対象のプログラム（ゲスト）をコンパイルし、CLI に組み込みます。`proof build` は組み込んだプログラムを確認し、識別子を表示します。ゲストを変更したら `cargo build --locked` を再実行してください。
 
-入力は 0〜46 の整数で、実行ごとに新しい出力先を指定します。この例では `run` と `verify` がともに `{"n":10,"fibonacci":55}` を表示します。エラー時の終了コードは 0 以外です。証明生成時間（ミリ秒）とプロセスの最大常駐メモリ（Linux の VmHWM）は標準エラーに出力します。
+### 2. 証明を生成して検証する
 
-## 検証
-
-`proof.bin`、`manifest.json`、`result.json` は内容を一切変更せず、同じディレクトリに保存してください。信頼できる環境でビルドした CLI に、想定する入力を指定して検証します。検証には組み込みのプログラム識別子を使い、両 JSON ファイルを想定したメタデータと証明済みの公開データに照らして確認します。
-
-秘密情報を入力しないでください。外部から受け取ったファイルは、リソース制限を設けた隔離環境で検証してください。この試作版は第三者によるセキュリティ監査を受けていません。
-
-## チェック
-
-結合テストでは実際に証明を生成し、改ざんを検出できるか確認します。
+入力には **0〜46 の整数**、出力先にはまだ存在しないディレクトリを指定します。デバッグビルドでは証明生成に数分かかることがあります。
 
 ```sh
+target/debug/proof run 10 fib-10
+target/debug/proof verify 10 fib-10
+```
+
+成功すると、両コマンドがそれぞれ次の JSON を出力します。
+
+```json
+{"n":10,"fibonacci":55}
+```
+
+`run` は証明生成時間（ミリ秒）とプロセスの最大常駐メモリ（Linux の `VmHWM`）も標準エラーに出力します。証明を生成するたびに新しい出力先を指定してください。`verify` は同じファイルに対して何度でも実行できます。
+
+### 3. 入力を変えて試す
+
+```sh
+target/debug/proof verify 11 fib-10
+```
+
+ここでは `manifest mismatch` と表示され、終了コードが 0 以外になれば**期待どおりの動作です**。この証明は入力 `10` に対するものです。検証時にはファイルの内容と、検証者が指定した入力が一致するかを確認します。
+
+## 検証の仕組み
+
+別のマシンで検証する場合は、次の3ファイルをまとめてコピーします。同じプログラムを組み込んだ信頼できる CLI を使い、想定する入力は検証者自身が指定します。[検証処理](src/main.rs) は CLI に組み込まれたプログラム識別子を使って証明を検証し、認証された入力と結果を読み取ります。
+
+| ファイル | 検証する内容 |
+| --- | --- |
+| `manifest.json` | エンジン、バージョン、プログラム識別子、想定した入力 |
+| `proof.bin` | 信頼するプログラムとその公開出力に対する RISC Zero の証明（レシート） |
+| `result.json` | 認証済みの出力から再構成した JSON とバイト単位で一致するか |
+
+両方の JSON ファイルは整形するだけでも検証に失敗します。証明は入力の出所までは保証しません。現在は任意の Rust プロジェクトや外部バイナリの実行には対応していません。外部から受け取ったファイルはリソース制限を設けた隔離環境で検証してください。
+
+## 開発
+
+rustfmt と Clippy をインストールし、通常のチェックを実行します。
+
+```sh
+export RISC0_BUILD_LOCKED=1
 cargo fmt --check
 cargo fmt --manifest-path guest/Cargo.toml --check
 RISC0_SKIP_BUILD=1 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked -- --include-ignored
+cargo test --locked
 ```
+
+実際に CPU で証明を生成して改ざん検出まで確認するには、Linux で `cargo test --locked -- --include-ignored` を実行します。時間がかかるため、通常の CI ではこのテストを省いています。
+
+[Issue を作成](https://github.com/Tonari-no-usagi/ProofLayer/issues/new/choose) · [フィードバックと脆弱性の報告方法](CONTRIBUTING.md) · [MVP の開発計画](https://github.com/Tonari-no-usagi/ProofLayer/milestone/1)
 
 ## 依存関係の既知のリスク
 
