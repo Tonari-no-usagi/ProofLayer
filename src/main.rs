@@ -1,7 +1,9 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::Path,
+    process::Command,
     time::Instant,
 };
 
@@ -12,6 +14,13 @@ use serde::Serialize;
 include!(concat!(env!("OUT_DIR"), "/methods.rs"));
 
 const MAX_PROOF: u64 = 16 * 1024 * 1024;
+const MAX_JSON: u64 = 4096;
+const VERIFY_AS: u64 = 512 * 1024 * 1024;
+const VERIFY_CPU: u64 = 15;
+// Linux x86-64 open(2) flags. Never follow a replaced link or wait on a FIFO.
+const O_NOFOLLOW: i32 = 0o400000;
+const O_NONBLOCK: i32 = 0o4000;
+const O_DIRECTORY: i32 = 0o200000;
 
 fn main() -> Result<()> {
     ensure!(
@@ -32,8 +41,12 @@ fn main() -> Result<()> {
             if cmd == "run" {
                 prove(n, path)?;
             }
-            let result = verify(n, path)?;
-            println!("{}", serde_json::to_string(&result)?);
+            if cmd == "verify" && std::env::var_os("PROOFLAYER_WORKER").is_some() {
+                check_worker_limits()?;
+                println!("{}", serde_json::to_string(&verify(n, path)?)?);
+            } else {
+                verify_isolated(n, path)?;
+            }
         }
         _ => bail!("usage: proof build | proof run N DIR | proof verify N DIR"),
     }
@@ -84,25 +97,101 @@ fn manifest(n: u32) -> Result<Vec<u8>> {
     }))?)
 }
 
-fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    ensure!(path.symlink_metadata()?.is_file(), "expected regular file");
+// A length prefix inside a receipt can request more memory than the file size.
+// Keep decoder allocation failures and panics out of the calling CLI.
+fn verify_isolated(n: u32, path: &Path) -> Result<()> {
+    let output = Command::new("/usr/bin/prlimit")
+        .arg(format!("--as={VERIFY_AS}"))
+        .arg(format!("--cpu={VERIFY_CPU}"))
+        .args(["--core=0", "--"])
+        .arg(std::env::current_exe()?)
+        .arg("verify")
+        .arg(n.to_string())
+        .arg(path)
+        .env_clear()
+        .env("PROOFLAYER_WORKER", "1")
+        .env("RAYON_NUM_THREADS", "1")
+        .output()
+        .context("cannot start verifier with /usr/bin/prlimit")?;
+    if !output.status.success() {
+        match output.stderr.as_slice() {
+            b"Error: manifest mismatch\n" => bail!("manifest mismatch"),
+            b"Error: result mismatch\n" => bail!("result mismatch"),
+            _ => bail!("invalid proof bundle or verification resource limit exceeded"),
+        }
+    }
+    std::io::stdout().write_all(&output.stdout)?;
+    Ok(())
+}
+
+fn check_worker_limits() -> Result<()> {
+    let limits = fs::read_to_string("/proc/self/limits")?;
+    for (name, max) in [
+        ("Max address space", VERIFY_AS),
+        ("Max cpu time", VERIFY_CPU),
+        ("Max core file size", 0),
+    ] {
+        let hard = limits
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|values| values.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u64>().ok());
+        ensure!(
+            hard.is_some_and(|limit| limit <= max),
+            "missing verifier limits"
+        );
+    }
+    Ok(())
+}
+
+fn read_limited(dir: &File, name: &str, limit: u64) -> Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file() && meta.len() <= limit, "invalid artifact");
     let mut bytes = Vec::new();
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit, "artifact too large");
     Ok(bytes)
 }
 
 fn verify(n: u32, path: &Path) -> Result<Output> {
+    let dir = File::options()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_DIRECTORY)
+        .open(path)?;
     ensure!(
-        read_limited(&path.join("manifest.json"), 4096)? == manifest(n)?,
+        read_limited(&dir, "manifest.json", MAX_JSON)? == manifest(n)?,
         "manifest mismatch"
     );
-    let bytes = read_limited(&path.join("proof.bin"), MAX_PROOF)?;
+    let json = read_limited(&dir, "result.json", MAX_JSON)?;
+    let bytes = read_limited(&dir, "proof.bin", MAX_PROOF)?;
     let receipt: Receipt = borsh::from_slice(&bytes)?;
     let result = authenticate(&receipt, n)?;
-    ensure!(
-        read_limited(&path.join("result.json"), 4096)? == serde_json::to_vec(&result)?,
-        "result mismatch"
-    );
+    ensure!(json == serde_json::to_vec(&result)?, "result mismatch");
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_boundary_and_links() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("prooflayer-files-{}", std::process::id()));
+        fs::create_dir(&path)?;
+        let dir = File::open(&path)?;
+        let file = path.join("artifact");
+        fs::write(&file, b"1234")?;
+        assert_eq!(read_limited(&dir, "artifact", 4)?, b"1234");
+        assert!(read_limited(&dir, "artifact", 3).is_err());
+        std::os::unix::fs::symlink(&file, path.join("link"))?;
+        assert!(read_limited(&dir, "link", 4).is_err());
+        fs::remove_file(path.join("link"))?;
+        fs::remove_file(file)?;
+        fs::remove_dir(path)?;
+        Ok(())
+    }
 }

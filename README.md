@@ -65,6 +65,24 @@ To verify on another machine, copy all three files together and use a trusted bu
 
 Keep both JSON files byte-for-byte unchanged. Even reformatting them causes verification to fail. The proof does not establish where the input came from. This version cannot run arbitrary Rust projects or external binaries. Inspect untrusted files only in an isolated environment with resource limits.
 
+### Verification limits
+
+Both `run` and `verify` require Linux procfs and `/usr/bin/prlimit` (util-linux).
+Use a regular directory and regular files. The verifier rejects symbolic links
+at the bundle directory entry and at each artifact entry.
+
+| Artifact | Maximum size | Processing |
+| --- | ---: | --- |
+| `manifest.json` | 4 KiB | Compare exact bytes with expected metadata |
+| `proof.bin` | 16 MiB | Decode a single Borsh receipt and verify it |
+| `result.json` | 4 KiB | Compare exact bytes with the verified result |
+
+The verification process has a shared limit of 512 MiB of virtual address
+space and 15 CPU seconds for all three files, including decoding. These
+limits do not apply to proof generation or impose a wall-clock timeout.
+On verification failure the CLI exits nonzero with a diagnostic on stderr
+and no result on stdout. These limits do not replace a sandbox.
+
 ## Development
 
 With rustfmt and Clippy installed, run the regular checks:
