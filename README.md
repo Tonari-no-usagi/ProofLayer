@@ -40,3 +40,15 @@ cargo test --locked -- --include-ignored
 ## Known dependency risks
 
 The host lockfile triggers three Cargo Audit findings through RISC Zero dependencies: [RSA timing leakage](https://rustsec.org/advisories/RUSTSEC-2023-0071.html), [ruzstd memory exhaustion](https://rustsec.org/advisories/RUSTSEC-2026-0344.html), and [tracing-subscriber log manipulation](https://rustsec.org/advisories/RUSTSEC-2025-0055.html). The fixed versions fall outside the current dependency ranges. This demo uses a built-in guest and accepts no RSA private keys or external executables. Keep it local and avoid production use. Recheck with `cargo audit` and `cargo audit -f guest/Cargo.lock`.
+
+### Host exception review
+
+| Dependency path | Temporary restriction | Review trigger |
+| --- | --- | --- |
+| rzup → rsa 0.9.10 | No RSA private key operations in the demo. | Check for rsa ≥0.10.0 when rzup changes or before adding private key support. |
+| object → ruzstd 0.7.3 | Only use the embedded program. Keep resource limits in place. | Check for ruzstd ≥0.9.1 when object changes or before loading external binaries. |
+| ark-relations → tracing-subscriber 0.2.25 | Keep untrusted text out of tracing output. | Check for tracing-subscriber ≥0.3.20 when ark-relations changes or before adding logging. |
+
+Recheck all three on RISC Zero updates and before release. Run both audit commands above without exclusions. CI compares host vulnerabilities against the exact advisory, package and version in [audit_host.py](.github/scripts/audit_host.py). New, changed or stale entries fail CI. Review warnings separately. The guest has no exceptions.
+
+When a fix becomes available, confirm the dependency path with `cargo tree -i <crate>`, obtain approval for dependency changes, remove resolved entries from the policy and both READMEs, and rerun both audits and the Linux proof test.

@@ -121,12 +121,13 @@ jobs:
           tar -xzf audit.tgz "$archive/cargo-audit"
           echo "$PWD/$archive" >> "$GITHUB_PATH"
 
-      # Only the host has temporary exceptions. Review them on RISC Zero updates.
-      # ホストのみ既知の3件を一時除外し、RISC Zero 更新時に再確認する。
+      # Test the policy before comparing the full report with reviewed versions.
+      # 判定ロジックをテストし、全件の監査結果を確認済みのバージョンと照合する。
+      - name: Test host audit policy
+        run: python3 .github/scripts/test_audit_host.py
+
       - name: Audit host dependencies
-        run: |
-          echo "::warning::Known host advisories (see README): RUSTSEC-2023-0071, RUSTSEC-2026-0344, RUSTSEC-2025-0055"
-          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0344 --ignore RUSTSEC-2025-0055
+        run: python3 .github/scripts/audit_host.py
 
       # Check the guest even if the host audit finds a vulnerability.
       # ホスト側で脆弱性が見つかってもゲストは例外なしで検査する。
