@@ -1,0 +1,6 @@
+ProofLayer
+Copyright 2026 ProofLayer Contributors
+
+ProofLayer uses the RISC Zero zkVM (https://github.com/risc0/risc0).
+Third-party components retain their own licenses and copyright notices.
+See THIRD-PARTY.md for the inventory and redistribution guidance.

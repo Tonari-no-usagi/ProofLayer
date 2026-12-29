@@ -96,3 +96,11 @@ The host lockfile triggers three Cargo Audit findings through RISC Zero dependen
 Recheck all three on RISC Zero updates and before release. Run both audit commands above without exclusions. CI compares host vulnerabilities against the exact advisory, package and version in [audit_host.py](.github/scripts/audit_host.py). New, changed or stale entries fail CI. Review warnings separately. The guest has no exceptions.
 
 When a fix becomes available, confirm the dependency path with `cargo tree -i <crate>`, obtain approval for dependency changes, remove resolved entries from the policy and both READMEs, and rerun both audits and the Linux proof test.
+
+## License
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+ProofLayer is licensed under the [Apache License, Version 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution. Dependencies retain their own licenses.
+Review [third-party terms](THIRD-PARTY.md) before distributing binaries or containers.

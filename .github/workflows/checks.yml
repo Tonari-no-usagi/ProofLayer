@@ -74,6 +74,11 @@ jobs:
             target
           key: linux-rust-1.100.1-risc0-1.97.0-${{ hashFiles('Cargo.lock', 'guest/Cargo.lock', '**/Cargo.toml', '.github/workflows/checks.yml') }}
 
+      # Check the project license and both locked dependency inventories.
+      # プロジェクトのライセンスと両方の依存一覧を照合する。
+      - name: Check licenses and third-party inventory
+        run: python3 .github/scripts/licenses.py
+
       # Verify the installer before running it. Fail on unexpected updates.
       # インストーラーのハッシュを確認し、想定外の更新があれば停止する。
       - name: Install RISC Zero guest Rust

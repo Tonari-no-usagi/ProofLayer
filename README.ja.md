@@ -96,3 +96,11 @@ cargo test --locked
 RISC Zero の更新時とリリース前に、上記の監査コマンドを両方とも除外なしで実行します。CI はホスト側の脆弱性を [audit_host.py](.github/scripts/audit_host.py) の勧告 ID・パッケージ名・バージョンと照合し、追加・変更・解消のいずれでも失敗します。警告は別途確認します。ゲスト側に例外はありません。
 
 修正版が利用可能になったら `cargo tree -i <crate>` で依存経路を確認し、依存関係の変更について承認を得ます。解消済みの項目を判定スクリプトと日英両方の README から削除し、両方の監査と Linux の実証明テストを再実行します。
+
+## ライセンス
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+ProofLayer は [Apache License 2.0](LICENSE) の下で提供されます。
+著作権表示は [NOTICE](NOTICE) を参照してください。依存ライブラリにはそれぞれのライセンスが適用されます。
+バイナリやコンテナの配布前に[第三者ライセンスと配布条件](THIRD-PARTY.md)を確認してください。
