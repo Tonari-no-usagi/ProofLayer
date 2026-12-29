@@ -26,6 +26,57 @@ fn rejects_invalid_requests() {
 }
 
 #[test]
+fn invalid_bundles_fail_without_output() {
+    let dir = std::env::temp_dir().join(format!("prooflayer-invalid-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let manifest = dir.join("manifest.json");
+    let result = dir.join("result.json");
+    let receipt = dir.join("proof.bin");
+    let reject = || {
+        let output = proof("verify", "10", &dir);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"Error: invalid proof bundle or verification resource limit exceeded\n"
+        );
+    };
+    let build = Command::new(env!("CARGO_BIN_EXE_proof"))
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(build.status.success());
+    let id = String::from_utf8(build.stdout).unwrap();
+    let metadata = serde_json::json!({
+        "engine":"risc0-zkvm", "version":"3.2.0", "image_id":id.trim(), "n":10,
+    });
+    fs::write(&manifest, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    fs::write(&result, b"{}").unwrap();
+    reject();
+    for bytes in [&[][..], &[0, 1], &[255], &[0, 255, 255, 255, 255]] {
+        fs::write(&receipt, bytes).unwrap();
+        reject();
+    }
+    for (path, size) in [
+        (&receipt, 16 * 1024 * 1024),
+        (&result, 4096),
+        (&manifest, 4096),
+    ] {
+        let original = fs::read(path).unwrap();
+        fs::File::create(path).unwrap().set_len(size + 1).unwrap();
+        reject();
+        fs::write(path, original).unwrap();
+    }
+    fs::remove_file(&receipt).unwrap();
+    std::os::unix::fs::symlink(&result, &receipt).unwrap();
+    reject();
+    for path in [manifest, result, receipt] {
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 #[ignore = "generates a real CPU proof"]
 fn round_trip_and_tampering() {
     let dir = std::env::temp_dir().join(format!("prooflayer-{}", std::process::id()));
@@ -43,10 +94,15 @@ fn round_trip_and_tampering() {
         let path = dir.join(name);
         let original = fs::read(&path).unwrap();
         fs::write(&path, changed).unwrap();
-        assert!(!proof("verify", "10", &dir).status.success(), "{name}");
+        let rejected = proof("verify", "10", &dir);
+        assert_eq!(rejected.status.code(), Some(1), "{name}");
+        assert!(rejected.stdout.is_empty());
         fs::write(path, original).unwrap();
     };
     let mut bytes = fs::read(dir.join("proof.bin")).unwrap();
+    check_change("proof.bin", &bytes[..bytes.len() - 1]);
+    check_change("manifest.json", b"{");
+    check_change("result.json", b"{");
     let receipt: risc0_zkvm::Receipt = borsh::from_slice(&bytes).unwrap();
     assert!(receipt.verify([0u32; 8]).is_err());
     let middle = bytes.len() / 2;
