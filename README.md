@@ -55,7 +55,7 @@ This command **should fail** with `manifest mismatch` and a nonzero exit code. T
 
 ## Verification
 
-To verify on another machine, copy all three files together and use a trusted build of the CLI with the same embedded program. Supply the expected input yourself. The [verifier](src/main.rs) checks the receipt against its own program ID and reads the authenticated input and result from the receipt.
+To verify on another machine, copy all three files together and use a trusted build of the CLI with the same embedded program. Supply the expected input yourself. The [verifier](src/verifier.rs) checks the receipt against its own program ID and reads the authenticated input and result from the receipt.
 
 | File | What the verifier checks |
 | --- | --- |
