@@ -12,9 +12,42 @@ fn proof(action: &str, n: &str, dir: &Path) -> Output {
         .unwrap()
 }
 
+fn assert_rejected(output: Output) {
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
 #[test]
-fn rejects_invalid_requests() {
-    assert!(!proof("run", "47", Path::new("unused")).status.success());
+fn input_boundaries_without_proving() {
+    // An existing directory stops run after input validation, before proving.
+    let dir = Path::new(".");
+    for n in ["0", "46"] {
+        let output = proof("run", n, dir);
+        assert_eq!(
+            output.stderr, b"Error: choose a new output directory\n",
+            "{n}"
+        );
+        assert_rejected(output);
+    }
+    for action in ["run", "verify"] {
+        for (n, message) in [
+            ("47", "input exceeds 46"),
+            ("-1", "expected an integer from 0 to 46"),
+            ("abc", "expected an integer from 0 to 46"),
+        ] {
+            let output = proof(action, n, dir);
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(message),
+                "{action} {n}"
+            );
+            assert_rejected(output);
+        }
+    }
+}
+
+#[test]
+fn rejects_dev_mode() {
     assert!(
         !Command::new(env!("CARGO_BIN_EXE_proof"))
             .env("RISC0_DEV_MODE", "1")
@@ -87,16 +120,23 @@ fn round_trip_and_tampering() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(run.stdout, b"{\"n\":10,\"fibonacci\":55}\n");
-    assert!(proof("verify", "10", &dir).status.success());
-    assert!(!proof("verify", "11", &dir).status.success());
-    assert!(!proof("run", "10", &dir).status.success());
+    let verified = proof("verify", "10", &dir);
+    assert!(verified.status.success());
+    assert_eq!(verified.stdout, run.stdout);
+    assert_rejected(proof("verify", "11", &dir));
+    assert_rejected(proof("run", "10", &dir));
+    for name in ["manifest.json", "result.json", "proof.bin"] {
+        let path = dir.join(name);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_rejected(proof("verify", "10", &dir));
+        fs::write(path, original).unwrap();
+    }
     let check_change = |name: &str, changed: &[u8]| {
         let path = dir.join(name);
         let original = fs::read(&path).unwrap();
         fs::write(&path, changed).unwrap();
-        let rejected = proof("verify", "10", &dir);
-        assert_eq!(rejected.status.code(), Some(1), "{name}");
-        assert!(rejected.stdout.is_empty());
+        assert_rejected(proof("verify", "10", &dir));
         fs::write(path, original).unwrap();
     };
     let mut bytes = fs::read(dir.join("proof.bin")).unwrap();
@@ -109,10 +149,24 @@ fn round_trip_and_tampering() {
     bytes[middle] ^= 1;
     check_change("proof.bin", &bytes);
     check_change("result.json", br#"{"n":10,"fibonacci":56}"#);
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let original = fs::read(dir.join("manifest.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    // Both JSON files agree with 11, but the authenticated input is still 10.
+    manifest["n"] = 11.into();
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let result = fs::read(dir.join("result.json")).unwrap();
+    fs::write(dir.join("result.json"), br#"{"n":11,"fibonacci":89}"#).unwrap();
+    assert_rejected(proof("verify", "11", &dir));
+    fs::write(dir.join("result.json"), result).unwrap();
+    fs::write(dir.join("manifest.json"), original).unwrap();
+    manifest["n"] = 10.into();
     manifest["image_id"] = "0".repeat(64).into();
     check_change("manifest.json", &serde_json::to_vec(&manifest).unwrap());
+    assert!(proof("verify", "10", &dir).status.success());
     for name in ["proof.bin", "result.json", "manifest.json"] {
         fs::remove_file(dir.join(name)).unwrap();
     }
